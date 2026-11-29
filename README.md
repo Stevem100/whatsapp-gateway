@@ -119,14 +119,21 @@ The v1.1 schema adds `User`, `ApiKey`, `CreditTx`, `UsageEvent` tables and a
 `userId` column on sessions/broadcasts. To upgrade **in place without losing
 sessions and history**:
 
-1. Upload the new bundle and extract it over the app folder, but **do not
-   overwrite `db/gateway.db`** (the bundle ships an empty fresh database).
-2. Run the migration once (it backs up the DB file first and is a no-op if
+1. Upload the new bundle (or `git pull`), but **do not overwrite `db/gateway.db`**
+   (the bundle ships an empty fresh database).
+2. Rebuild the generated Prisma client — it is a local build artifact, **not**
+   shipped in git, so a plain `git pull` leaves the old v1.0 client in place and
+   the dashboard then fails with
+   `Cannot read properties of undefined (reading 'count')`:
+   ```bash
+   npx prisma@6.11.1 generate
+   ```
+3. Run the migration once (it backs up the DB file first and is a no-op if
    already current):
    ```bash
    cd <gateway folder> && node scripts/migrate-v11.js
    ```
-3. Restart the Node.js (Passenger) app. On boot, the operator admin account is
+4. Restart the Node.js (Passenger) app. On boot, the operator admin account is
    seeded automatically when no users exist — its `wgk_...` admin key is
    printed to the Passenger log once.
 
