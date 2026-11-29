@@ -1535,7 +1535,6 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
 
 components:
-components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
@@ -1588,6 +1587,11 @@ components:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     PaymentRequired:
       description: Insufficient credits for this operation (or daily limit reached)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Unauthorized:
+      description: Missing or invalid API key (master API_KEY or a wgk_ user key)
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
