@@ -96,64 +96,65 @@ See section 15 for account and billing endpoints.
 | 2 | `GET` | `/api/sessions` | yes | List sessions |
 | 3 | `POST` | `/api/sessions` | yes | Create session (+ demo rules) |
 | 4 | `GET` | `/api/sessions/:id` | yes | Session details + stats |
-| 5 | `POST` | `/api/sessions/:id/connect` | yes | Start the WhatsApp connection |
+| 5 | `POST` | `/api/sessions/:id/connect` | yes | Start the WhatsApp connection — scan QR, or pass `{"phone": "254712345678"}` to link with a pairing code |
 | 6 | `POST` | `/api/sessions/:id/disconnect` | yes | Close the socket, keep credentials |
 | 7 | `POST` | `/api/sessions/:id/logout` | yes | Log out and clear credentials |
 | 8 | `DELETE` | `/api/sessions/:id` | yes | Delete session, history and rules |
 | 9 | `GET` | `/api/sessions/:id/qr` | yes | Fetch the current QR code |
-| 10 | `PUT` | `/api/sessions/:id/webhook` | yes | Set/clear the event webhook URL |
-| 11 | `POST` | `/api/sessions/:id/webhook/test` | yes | Send a sample webhook payload |
-| 12 | `PUT` | `/api/sessions/:id/bot` | yes | Enable/disable the auto-reply bot |
-| 13 | `GET` | `/api/sessions/:id/messages/chats` | yes | Chat list with last message + counts |
-| 14 | `GET` | `/api/sessions/:id/messages` | yes | Message history (paginated) |
-| 15 | `POST` | `/api/sessions/:id/messages` | yes | Send a message (5 types) |
-| 16 | `GET` | `/api/sessions/:id/rules` | yes | List auto-reply rules |
-| 17 | `POST` | `/api/sessions/:id/rules` | yes | Create a rule |
-| 18 | `PATCH` | `/api/sessions/:id/rules/:ruleId` | yes | Partially update a rule |
-| 19 | `DELETE` | `/api/sessions/:id/rules/:ruleId` | yes | Delete a rule |
-| 20 | `POST` | `/api/stores` | yes | Connect a store (Woo/Shopify/custom/manual) |
-| 21 | `GET` | `/api/stores` | yes | List stores |
-| 22 | `GET` | `/api/stores/:id` | yes | Store detail + counts |
-| 23 | `PATCH` | `/api/stores/:id` | yes | Update store settings |
-| 24 | `DELETE` | `/api/stores/:id` | yes | Disconnect store (+ catalog, orders) |
-| 25 | `POST` | `/api/stores/:id/test` | yes | Test platform credentials |
-| 26 | `POST` | `/api/stores/:id/sync` | yes | Sync products from the platform |
-| 27 | `GET` | `/api/stores/:id/products` | yes | List catalog products |
-| 28 | `POST` | `/api/stores/:id/products` | yes | Add/update a manual product |
-| 29 | `PATCH` | `/api/stores/:id/products/:pid` | yes | Update a product |
-| 30 | `DELETE` | `/api/stores/:id/products/:pid` | yes | Delete a product |
-| 31 | `GET` | `/api/orders` | yes | List orders (filters) |
-| 32 | `GET` | `/api/orders/:id` | yes | Order detail |
-| 33 | `POST` | `/api/orders/:id/mark-paid` | yes | Mark paid, sync platform, notify customer |
-| 34 | `POST` | `/api/orders/:id/cancel` | yes | Cancel + notify (unpaid only) |
-| 35 | `POST` | `/api/orders/:id/notify` | yes | Send a chat message to the customer |
-| 36 | `POST` | `/api/orders/:id/payment-link` | yes | Resend payment link/instructions |
-| 37 | `POST` | `/api/bot/test` | yes | Simulate a message through the bot pipeline |
-| 38 | `GET` | `/api/sessions/:id/groups` | yes | List joined groups |
-| 39 | `POST` | `/api/sessions/:id/groups/join` | yes | Join via invite code/link |
-| 40 | `GET` | `/api/sessions/:id/groups/:jid` | yes | Group metadata + participants |
-| 41 | `POST` | `/api/sessions/:id/groups/:jid/leave` | yes | Leave a group |
-| 42 | `GET` | `/api/sessions/:id/groups/:jid/invite` | yes | Get group invite code/link |
-| 43 | `POST` | `/api/sessions/:id/groups/:jid/participants` | yes | Add/remove/promote/demote members |
-| 44 | `POST` | `/api/broadcasts` | yes | Queue a bulk send |
-| 45 | `GET` | `/api/broadcasts` | yes | List broadcast jobs |
-| 46 | `GET` | `/api/broadcasts/:id` | yes | Job detail + per-target results |
-| 47 | `POST` | `/api/broadcasts/:id/cancel` | yes | Cancel a queued/running job |
-| 48 | `DELETE` | `/api/broadcasts/:id` | yes | Delete a finished job record |
-| 49 | `PATCH` | `/api/sessions/:id` | admin | Assign/unassign the session owner |
-| 50 | `GET` | `/api/me` | yes | My account, balance, 24h usage |
-| 51 | `GET` | `/api/me/usage` | yes | My metered usage + credit ledger |
-| 52 | `GET` | `/api/me/keys` | yes | List my API keys (masked) |
-| 53 | `POST` | `/api/me/keys` | yes | Issue a new key for my account |
-| 54 | `DELETE` | `/api/me/keys/:keyId` | yes | Revoke one of my keys |
-| 55 | `GET` | `/api/users` | admin | List user accounts |
-| 56 | `POST` | `/api/users` | admin | Create user + first API key |
-| 57 | `GET` | `/api/users/:id` | admin | User detail, keys, recent transactions |
-| 58 | `PATCH` | `/api/users/:id` | admin | Toggle active, role, daily limit, note |
-| 59 | `POST` | `/api/users/:id/topup` | admin | Adjust credit balance (±) |
-| 60 | `POST` | `/api/users/:id/keys` | admin | Issue an extra key for a user |
-| 61 | `DELETE` | `/api/users/:id/keys/:keyId` | admin | Revoke a user's key |
-| 62 | `GET` | `/api/billing/summary` | admin | Fleet-wide billing overview |
+| 10 | `GET` | `/api/sessions/:id/pairing-code` | yes | Fetch the pairing code issued after connect with `phone` |
+| 11 | `PUT` | `/api/sessions/:id/webhook` | yes | Set/clear the event webhook URL |
+| 12 | `POST` | `/api/sessions/:id/webhook/test` | yes | Send a sample webhook payload |
+| 13 | `PUT` | `/api/sessions/:id/bot` | yes | Enable/disable the auto-reply bot |
+| 14 | `GET` | `/api/sessions/:id/messages/chats` | yes | Chat list with last message + counts |
+| 15 | `GET` | `/api/sessions/:id/messages` | yes | Message history (paginated) |
+| 16 | `POST` | `/api/sessions/:id/messages` | yes | Send a message (5 types) |
+| 17 | `GET` | `/api/sessions/:id/rules` | yes | List auto-reply rules |
+| 18 | `POST` | `/api/sessions/:id/rules` | yes | Create a rule |
+| 19 | `PATCH` | `/api/sessions/:id/rules/:ruleId` | yes | Partially update a rule |
+| 20 | `DELETE` | `/api/sessions/:id/rules/:ruleId` | yes | Delete a rule |
+| 21 | `POST` | `/api/stores` | yes | Connect a store (Woo/Shopify/custom/manual) |
+| 22 | `GET` | `/api/stores` | yes | List stores |
+| 23 | `GET` | `/api/stores/:id` | yes | Store detail + counts |
+| 24 | `PATCH` | `/api/stores/:id` | yes | Update store settings |
+| 25 | `DELETE` | `/api/stores/:id` | yes | Disconnect store (+ catalog, orders) |
+| 26 | `POST` | `/api/stores/:id/test` | yes | Test platform credentials |
+| 27 | `POST` | `/api/stores/:id/sync` | yes | Sync products from the platform |
+| 28 | `GET` | `/api/stores/:id/products` | yes | List catalog products |
+| 29 | `POST` | `/api/stores/:id/products` | yes | Add/update a manual product |
+| 30 | `PATCH` | `/api/stores/:id/products/:pid` | yes | Update a product |
+| 31 | `DELETE` | `/api/stores/:id/products/:pid` | yes | Delete a product |
+| 32 | `GET` | `/api/orders` | yes | List orders (filters) |
+| 33 | `GET` | `/api/orders/:id` | yes | Order detail |
+| 34 | `POST` | `/api/orders/:id/mark-paid` | yes | Mark paid, sync platform, notify customer |
+| 35 | `POST` | `/api/orders/:id/cancel` | yes | Cancel + notify (unpaid only) |
+| 36 | `POST` | `/api/orders/:id/notify` | yes | Send a chat message to the customer |
+| 37 | `POST` | `/api/orders/:id/payment-link` | yes | Resend payment link/instructions |
+| 38 | `POST` | `/api/bot/test` | yes | Simulate a message through the bot pipeline |
+| 39 | `GET` | `/api/sessions/:id/groups` | yes | List joined groups |
+| 40 | `POST` | `/api/sessions/:id/groups/join` | yes | Join via invite code/link |
+| 41 | `GET` | `/api/sessions/:id/groups/:jid` | yes | Group metadata + participants |
+| 42 | `POST` | `/api/sessions/:id/groups/:jid/leave` | yes | Leave a group |
+| 43 | `GET` | `/api/sessions/:id/groups/:jid/invite` | yes | Get group invite code/link |
+| 44 | `POST` | `/api/sessions/:id/groups/:jid/participants` | yes | Add/remove/promote/demote members |
+| 45 | `POST` | `/api/broadcasts` | yes | Queue a bulk send |
+| 46 | `GET` | `/api/broadcasts` | yes | List broadcast jobs |
+| 47 | `GET` | `/api/broadcasts/:id` | yes | Job detail + per-target results |
+| 48 | `POST` | `/api/broadcasts/:id/cancel` | yes | Cancel a queued/running job |
+| 49 | `DELETE` | `/api/broadcasts/:id` | yes | Delete a finished job record |
+| 50 | `PATCH` | `/api/sessions/:id` | admin | Assign/unassign the session owner |
+| 51 | `GET` | `/api/me` | yes | My account, balance, 24h usage |
+| 52 | `GET` | `/api/me/usage` | yes | My metered usage + credit ledger |
+| 53 | `GET` | `/api/me/keys` | yes | List my API keys (masked) |
+| 54 | `POST` | `/api/me/keys` | yes | Issue a new key for my account |
+| 55 | `DELETE` | `/api/me/keys/:keyId` | yes | Revoke one of my keys |
+| 56 | `GET` | `/api/users` | admin | List user accounts |
+| 57 | `POST` | `/api/users` | admin | Create user + first API key |
+| 58 | `GET` | `/api/users/:id` | admin | User detail, keys, recent transactions |
+| 59 | `PATCH` | `/api/users/:id` | admin | Toggle active, role, daily limit, note |
+| 60 | `POST` | `/api/users/:id/topup` | admin | Adjust credit balance (±) |
+| 61 | `POST` | `/api/users/:id/keys` | admin | Issue an extra key for a user |
+| 62 | `DELETE` | `/api/users/:id/keys/:keyId` | admin | Revoke a user's key |
+| 63 | `GET` | `/api/billing/summary` | admin | Fleet-wide billing overview |
 | — | `GET` | `/` | no | Service info banner |
 
 ## 5. Health & service info
@@ -195,6 +196,41 @@ A **session** is one linked WhatsApp account. Status lifecycle:
 Sessions with stored credentials reconnect automatically on gateway boot
 (`AUTO_RECONNECT=true`).
 
+### Linking a session — QR **or** phone pairing code
+
+Two ways to link the WhatsApp account, both started with `POST /connect`:
+
+1. **QR (default)** — `POST /connect` with an empty body, then scan the code
+   from `GET /qr` in the dashboard or your own UI.
+2. **Phone pairing code** — `POST /connect` with the WhatsApp phone number:
+   ```bash
+   curl -X POST https://gw.example.com/api/sessions/main/connect \
+     -H "x-api-key: $KEY" -H "Content-Type: application/json" \
+     -d '{"phone": "254712345678"}'
+   ```
+   The gateway requests an 8-character pairing code from WhatsApp as soon as
+   the connection cycle is open:
+   ```json
+   { "ok": true, "pairing": { "phone": "254712345678", "pairingCode": null, "note": "…" } }
+   ```
+   Poll `GET /api/sessions/:id/pairing-code` until `pairingCode` arrives
+   (usually a few seconds):
+   ```json
+   { "status": "qr", "phone": "254712345678", "pairingCode": "K4TX-AB3D", "generatedAt": "…", "expiresInSec": 180 }
+   ```
+   On the phone, open **WhatsApp → Settings → Linked devices → Link a device →
+   Link with phone number instead** and enter the code. The session connects
+   exactly as if the QR had been scanned; the QR stays available as a
+   fallback while the code is pending.
+
+Notes:
+- `phone` must be the number that runs WhatsApp, international format
+  (8–15 digits, no `+`, no leading 0). Invalid numbers return `400`.
+- Sessions that already have credentials must be logged out
+  (`POST /logout`) before linking a different phone.
+- The code is held in memory for ~3 minutes and is re-issued on the next
+  `POST /connect {phone}` if it expires.
+
 ### Session object
 
 ```json
@@ -225,6 +261,7 @@ Sessions with stored credentials reconnect automatically on gateway boot
 | `hasCredentials` | boolean | Whether Baileys credentials are stored (survives restarts) |
 | `reconnectAttempt` | int | Current reconnection attempt counter |
 | `qrAvailable` | boolean | Whether a QR is currently in memory |
+| `pairingAvailable` | boolean | Whether a phone pairing code is currently in memory |
 
 ### `GET /api/sessions`
 

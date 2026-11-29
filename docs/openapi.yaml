@@ -215,10 +215,26 @@ paths:
   /api/sessions/{id}/connect:
     post:
       summary: Start the WhatsApp connection
-      description: Opens the Baileys socket. A QR is issued if no stored credentials exist.
+      description: >-
+        Opens the Baileys socket. A QR is issued if no stored credentials exist.
+        Optional body { phone }: link with an 8-character pairing code entered
+        on the phone instead of scanning (code appears on GET pairing-code).
       tags: [Sessions]
       parameters:
         - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone:
+                  type: string
+                  description: >-
+                    WhatsApp number of the PHONE to link, international format
+                    (8-15 digits, no +, no leading 0), e.g. 254712345678.
+                  example: '254712345678'
       responses:
         '200':
           description: OK
@@ -229,6 +245,14 @@ paths:
                 properties:
                   ok: { type: boolean }
                   session: { $ref: '#/components/schemas/Session' }
+                  pairing:
+                    type: object
+                    nullable: true
+                    properties:
+                      phone: { type: string }
+                      pairingCode: { type: string, nullable: true }
+                      note: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/sessions/{id}/disconnect:
@@ -287,6 +311,32 @@ paths:
                   raw: { type: string, nullable: true }
                   generatedAt: { type: string, format: date-time, nullable: true }
                   expiresInSec: { type: integer, example: 60 }
+                  message: { type: string, nullable: true }
+
+  /api/sessions/{id}/pairing-code:
+    get:
+      summary: Fetch the phone pairing code
+      description: >-
+        Returns the 8-character code issued after POST /connect { phone }.
+        pairingCode is null until the first connection cycle issues it (usually
+        a few seconds); poll until it appears, then enter it on the phone via
+        WhatsApp → Linked devices → Link with phone number instead.
+      tags: [Sessions]
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  phone: { type: string, nullable: true }
+                  pairingCode: { type: string, nullable: true, example: 'K4TX-AB3D' }
+                  generatedAt: { type: string, format: date-time, nullable: true }
+                  expiresInSec: { type: integer, example: 180 }
                   message: { type: string, nullable: true }
         '404': { $ref: '#/components/responses/NotFound' }
 

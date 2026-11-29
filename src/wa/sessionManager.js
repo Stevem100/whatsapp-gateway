@@ -20,7 +20,8 @@ const { forwardEvent } = require('../webhook/forwarder')
 
 const baileysLogger = pino({ level: 'silent' })
 
-// sessionId -> runtime { sock, qr, qrDataUrl, qrAt, attempts, reconnectTimer, starting }
+// sessionId -> runtime { sock, qr, qrDataUrl, qrAt, attempts, reconnectTimer, starting,
+//   pairPhone, pairingCode, pairingAt }
 const runtimes = new Map()
 
 function getRuntime(id) {
@@ -33,9 +34,32 @@ function getRuntime(id) {
       attempts: 0,
       reconnectTimer: null,
       starting: false,
+      pairPhone: null,
+      pairingCode: null,
+      pairingAt: null,
     })
   }
   return runtimes.get(id)
+}
+
+// "phone link" helpers: pair a session by phone number instead of scanning QR.
+// Baileys requestPairingCode() wants the international number, digits only.
+function normalizePairPhone(raw) {
+  const digits = String(raw == null ? '' : raw).replace(/\D/g, '')
+  if (!/^\d{8,15}$/.test(digits) || digits.startsWith('0')) {
+    const err = new Error(
+      'phone must be the WhatsApp number in international format, e.g. 254712345678 (8-15 digits, no +, no leading 0)'
+    )
+    err.status = 400
+    throw err
+  }
+  return digits
+}
+
+function formatPairingCode(raw) {
+  const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  if (!s) return null
+  return s.length > 4 ? `${s.slice(0, 4)}-${s.slice(4, 8)}` : s
 }
 
 function setRuntime(id, patch) {
@@ -73,7 +97,7 @@ function detachSocket(rt) {
 
 // ---------------------------------------------------------------- start
 
-async function startSession(id) {
+async function startSession(id, opts = {}) {
   const session = await getSessionRow(id)
   if (!session) throw new Error(`Session ${id} not found`)
   const rt = getRuntime(id)
@@ -81,7 +105,8 @@ async function startSession(id) {
   rt.starting = true
   try {
     detachSocket(rt)
-    setRuntime(id, { qr: null, qrDataUrl: null, qrAt: null, attempts: rt.attempts })
+    if (opts && opts.phone) rt.pairPhone = normalizePairPhone(opts.phone)
+    setRuntime(id, { qr: null, qrDataUrl: null, qrAt: null, pairingCode: null, pairingAt: null, attempts: rt.attempts })
     await setSessionStatus(id, { status: 'connecting', qr: null, qrGeneratedAt: null })
     console.log(`[session ${session.name}] starting connection (attempt ${rt.attempts + 1})`)
 
@@ -149,6 +174,34 @@ async function handleConnectionUpdate(id, update) {
       rt.qrDataUrl = null
     }
     await setSessionStatus(id, { status: 'qr', qr, qrGeneratedAt: rt.qrAt })
+
+    // Phone-number link: as soon as the first QR cycle proves the socket is
+    // open and credentials are unregistered, ask WhatsApp for a pairing code
+    // instead of waiting for a scan. The QR stays available as a fallback.
+    if (
+      rt.pairPhone &&
+      rt.sock &&
+      !rt.pairingCode &&
+      rt.sock.authState &&
+      rt.sock.authState.creds &&
+      !rt.sock.authState.creds.registered
+    ) {
+      try {
+        const raw = await rt.sock.requestPairingCode(rt.pairPhone)
+        rt.pairingCode = formatPairingCode(raw)
+        rt.pairingAt = new Date()
+        console.log(`[session ${id}] pairing code for +${rt.pairPhone}: ${rt.pairingCode}`)
+        await forwardEvent(await getSessionRow(id), 'connection.pairing_code', {
+          phone: rt.pairPhone,
+          code: rt.pairingCode,
+          message:
+            'Enter this code on the phone: WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead',
+        })
+      } catch (err) {
+        console.error(`[session ${id}] pairing code request failed: ${err.message}`)
+      }
+    }
+
     await forwardEvent(await getSessionRow(id), 'connection.qr', {
       message: 'QR code issued, scan it in the dashboard within ~60 seconds',
     })
@@ -162,7 +215,7 @@ async function handleConnectionUpdate(id, update) {
 
   if (connection === 'open') {
     rt.attempts = 0
-    setRuntime(id, { qr: null, qrDataUrl: null })
+    setRuntime(id, { qr: null, qrDataUrl: null, pairPhone: null, pairingCode: null, pairingAt: null })
     const jid = rt.sock && rt.sock.user ? rt.sock.user.id : null
     await setSessionStatus(id, {
       status: 'connected',
@@ -326,6 +379,7 @@ async function stopSession(id) {
   const rt = getRuntime(id)
   detachSocket(rt)
   rt.attempts = 0
+  setRuntime(id, { pairPhone: null, pairingCode: null, pairingAt: null })
   await setSessionStatus(id, { status: 'disconnected' })
   console.log(`[session ${id}] stopped`)
 }
@@ -342,6 +396,7 @@ async function logoutSession(id) {
     detachSocket(rt)
   }
   await clearAuthData(id)
+  setRuntime(id, { pairPhone: null, pairingCode: null, pairingAt: null })
   await setSessionStatus(id, {
     status: 'logged_out',
     connectedJid: null,
@@ -588,6 +643,16 @@ async function stopAllSessions() {
   }
 }
 
+// Current phone-pairing state for a session (nulls when not pending).
+function getPairing(id) {
+  const rt = getRuntime(id)
+  return {
+    phone: rt.pairPhone || null,
+    pairingCode: rt.pairingCode || null,
+    generatedAt: rt.pairingAt || null,
+  }
+}
+
 module.exports = {
   getRuntime,
   startSession,
@@ -598,6 +663,8 @@ module.exports = {
   stopAllSessions,
   requireConnectedSocket,
   sendMessage,
+  normalizePairPhone,
+  getPairing,
   listGroups,
   getGroupMeta,
   joinGroup,

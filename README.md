@@ -46,6 +46,12 @@ Open the dashboard at `/` (sessions, send box, users & billing admin) or drive
 the API directly with curl — every request needs `x-api-key`,
 `Authorization: Bearer <key>` or `?api_key=`.
 
+Sessions can be linked two ways: scan the QR in the dashboard, or **link with
+a phone number** — `POST /api/sessions/:id/connect` with `{"phone":
+"254712345678"}`, then enter the 8-character code shown in the dashboard (or
+`GET /api/sessions/:id/pairing-code`) on the phone via WhatsApp → Linked
+devices → *Link with phone number instead*.
+
 > Note: if your shell has a global `DATABASE_URL` exported, Prisma CLI picks it
 > up - that is why `npm run db:push` pins the path explicitly, and the runtime
 > always uses `db/gateway.db` regardless.
@@ -159,11 +165,12 @@ Base URL: `/api` - all routes except `/health` require `x-api-key`.
 | `GET` | `/api/sessions` | list all sessions |
 | `POST` | `/api/sessions` | `{"name": "main"}` - creates session + demo bot rules |
 | `GET` | `/api/sessions/:id` | details + stats `{messages, chats, rules}` |
-| `POST` | `/api/sessions/:id/connect` | start Baileys, QR arrives via events |
+| `POST` | `/api/sessions/:id/connect` | start Baileys, QR arrives via events — or pass `{"phone": "254712345678"}` to link with a pairing code |
 | `POST` | `/api/sessions/:id/disconnect` | close the socket, keep credentials |
 | `POST` | `/api/sessions/:id/logout` | logout and clear stored credentials |
 | `DELETE` | `/api/sessions/:id` | delete session, history and rules |
 | `GET` | `/api/sessions/:id/qr` | `{qr: <dataURL>, generatedAt}` while waiting for a scan |
+| `GET` | `/api/sessions/:id/pairing-code` | `{phone, pairingCode}` after connect with `phone` |
 | `PUT` | `/api/sessions/:id/bot` | `{"enabled": true/false}` - auto-reply switch |
 
 Session status: `disconnected -> connecting -> qr -> connected`, plus

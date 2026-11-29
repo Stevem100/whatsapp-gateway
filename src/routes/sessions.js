@@ -22,6 +22,7 @@ function serialize(row, rt) {
     hasCredentials: !!row.creds,
     reconnectAttempt: rt ? rt.attempts : 0,
     qrAvailable: !!(rt && rt.qr),
+    pairingAvailable: !!(rt && rt.pairingCode),
   }
 }
 
@@ -121,8 +122,34 @@ router.patch('/:id', ah(async (req, res) => {
 }))
 
 // POST /api/sessions/:id/connect
+// Body: {} (QR flow) or { "phone": "254712345678" } (link with a pairing code
+// instead of scanning — the code appears under GET /pairing-code). The phone
+// must be the number that runs WhatsApp, international format, digits only.
 router.post('/:id/connect', ah(async (req, res) => {
   const row = await findSessionOr404Scoped(req.params.id, req)
+  const rawPhone = req.body ? req.body.phone : undefined
+
+  if (rawPhone != null && rawPhone !== '') {
+    if (row.creds) {
+      throw new HttpError(400, 'This session already has WhatsApp credentials — POST /logout first to link a different phone.')
+    }
+    const phone = sessionManager.normalizePairPhone(rawPhone) // throws 400 on bad input
+    sessionManager.getRuntime(row.id).attempts = 0
+    await sessionManager.startSession(row.id, { phone })
+    const pairing = sessionManager.getPairing(row.id)
+    const updated = await findSessionOr404Scoped(row.id, req)
+    return res.json({
+      ok: true,
+      session: serialize(updated, sessionManager.getRuntime(row.id)),
+      pairing: {
+        phone,
+        pairingCode: pairing.pairingCode,
+        note:
+          'On the phone: WhatsApp → Settings → Linked devices → Link a device → "Link with phone number instead". Poll GET /api/sessions/:id/pairing-code until pairingCode arrives (usually a few seconds).',
+      },
+    })
+  }
+
   sessionManager.getRuntime(row.id).attempts = 0
   await sessionManager.startSession(row.id)
   const updated = await findSessionOr404Scoped(row.id, req)
@@ -174,6 +201,39 @@ router.get('/:id/qr', ah(async (req, res) => {
     }
   }
   res.json({ status: 'qr', qr: dataUrl, raw: rt.qr, generatedAt: rt.qrAt, expiresInSec: 60 })
+}))
+
+// GET /api/sessions/:id/pairing-code — the 8-character code produced after
+// POST /connect { phone }. Null until the first connection cycle issues it.
+router.get('/:id/pairing-code', ah(async (req, res) => {
+  const row = await findSessionOr404Scoped(req.params.id, req)
+  const pairing = sessionManager.getPairing(row.id)
+  if (row.status === 'connected') {
+    return res.json({
+      status: 'connected',
+      phone: null,
+      pairingCode: null,
+      message: 'Already connected, no pairing code needed.',
+    })
+  }
+  if (!pairing.phone) {
+    return res.json({
+      status: row.status,
+      phone: null,
+      pairingCode: null,
+      message: 'No phone requested. POST /connect with { "phone": "254712345678" } first.',
+    })
+  }
+  res.json({
+    status: row.status,
+    phone: pairing.phone,
+    pairingCode: pairing.pairingCode,
+    generatedAt: pairing.generatedAt,
+    expiresInSec: 180,
+    ...(pairing.pairingCode
+      ? {}
+      : { message: 'Code not issued yet — it appears a few seconds after the connection cycle starts.' }),
+  })
 }))
 
 // PUT /api/sessions/:id/webhook  { url }  (null or "" clears it)

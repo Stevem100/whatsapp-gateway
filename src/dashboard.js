@@ -175,8 +175,16 @@ input.sm,select.sm{padding:6px 8px;font-size:13px}
 
 <div id="qrModal">
   <div id="qrBox">
-    <h3 style="margin:0 0 6px">Scan QR</h3>
-    <div class="muted" style="margin-bottom:12px">WhatsApp &rarr; Settings &rarr; Linked devices &rarr; Link a device</div>
+    <h3 style="margin:0 0 6px">Connect session</h3>
+    <div class="muted" style="margin-bottom:10px">Scan the QR &mdash; or link with the phone number below</div>
+    <div class="row" style="margin-bottom:10px">
+      <input id="pairPhone" placeholder="phone e.g. 254712345678" style="min-width:160px">
+      <button class="ghost" id="pairBtn">Link via phone</button>
+    </div>
+    <div id="pairBox" style="display:none;margin-bottom:12px">
+      <div class="muted">On the phone: WhatsApp &rarr; Settings &rarr; Linked devices &rarr; Link a device &rarr; <b>Link with phone number instead</b></div>
+      <div id="pairCode" style="font-size:30px;letter-spacing:8px;font-weight:700;margin-top:8px"></div>
+    </div>
     <img id="qrImg" alt="QR code">
     <div class="muted" id="qrInfo" style="margin-top:10px"></div>
     <div style="margin-top:14px"><button class="ghost" id="qrClose">Close</button></div>
@@ -189,6 +197,7 @@ input.sm,select.sm{padding:6px 8px;font-size:13px}
 var KEY = localStorage.getItem('wg_api_key') || '';
 document.getElementById('apiKey').value = KEY;
 var QR_TIMER = null;
+var PAIR_ID = null;
 
 function $(id){ return document.getElementById(id); }
 function esc(s){
@@ -244,7 +253,7 @@ function card(s){
   var phone = s.connectedPhone ? '<span class="chip">' + esc(s.connectedPhone) + '</span>' : '';
   var acts =
     '<button class="ghost" data-act="connect" data-id="' + esc(s.id) + '">Connect</button>' +
-    '<button class="ghost" data-act="qr" data-id="' + esc(s.id) + '">QR</button>' +
+    '<button class="ghost" data-act="qr" data-id="' + esc(s.id) + '">Link device</button>' +
     '<button class="ghost" data-act="disconnect" data-id="' + esc(s.id) + '">Disconnect</button>' +
     '<button class="ghost" data-act="logout" data-id="' + esc(s.id) + '">Logout</button>' +
     '<button class="ghost" data-act="webhook" data-id="' + esc(s.id) + '">Webhook</button>' +
@@ -355,15 +364,20 @@ function showNewKey(d){
 
 function closeModal(){
   $('qrModal').classList.remove('open');
+  PAIR_ID = null;
   if (QR_TIMER) { clearInterval(QR_TIMER); QR_TIMER = null; }
 }
 function showQr(id){
+  PAIR_ID = id;
+  $('pairPhone').value = '';
+  $('pairBox').style.display = 'none';
+  $('pairCode').textContent = '';
   $('qrModal').classList.add('open');
   var pull = function(){
     api('/sessions/' + id + '/qr').then(function(d){
       if (d.qr) {
         $('qrImg').src = d.qr;
-        $('qrInfo').textContent = 'QR rotates every ~60s, this panel auto-refreshes.';
+        $('qrInfo').textContent = 'QR rotates every ~60s, this panel auto-refreshes. Prefer a phone number? Enter it above.';
       } else if (d.status === 'connected') {
         $('qrImg').removeAttribute('src');
         $('qrInfo').textContent = 'Already connected!';
@@ -374,10 +388,29 @@ function showQr(id){
         $('qrInfo').textContent = d.message || ('status: ' + d.status);
       }
     }).catch(function(e){ $('qrInfo').textContent = e.message; });
+    api('/sessions/' + id + '/pairing-code').then(function(d){
+      if (d && d.pairingCode) {
+        $('pairBox').style.display = '';
+        $('pairCode').textContent = d.pairingCode;
+        $('qrImg').removeAttribute('src');
+        $('qrInfo').textContent = 'Code issued for +' + d.phone + ' \u2014 enter it on the phone. This panel closes once linked.';
+      }
+    }).catch(function(){});
   };
   if (QR_TIMER) clearInterval(QR_TIMER);
   QR_TIMER = setInterval(pull, 4000);
   pull();
+}
+
+function linkPhone(){
+  if (!PAIR_ID) return;
+  var ph = $('pairPhone').value.trim();
+  if (!ph) { toast('Enter the WhatsApp phone number first (international format, e.g. 254712345678)', true); return; }
+  $('pairBtn').disabled = true;
+  api('/sessions/' + PAIR_ID + '/connect', { method: 'POST', body: { phone: ph } })
+    .then(function(){ toast('Requesting pairing code... watch this panel'); })
+    .catch(function(err){ toast(err.message, true); })
+    .then(function(){ $('pairBtn').disabled = false; });
 }
 
 document.addEventListener('click', function(e){
@@ -509,6 +542,9 @@ $('newUserBtn').addEventListener('click', function(){
     .catch(function(err){ $('newUserResult').innerHTML = '<span class="err-msg">' + esc(err.message) + '</span>'; })
     .then(function(){ $('newUserBtn').disabled = false; });
 });
+
+$('pairBtn').addEventListener('click', linkPhone);
+$('pairPhone').addEventListener('keydown', function(e){ if (e.key === 'Enter') linkPhone(); });
 
 $('createBtn').addEventListener('click', function(){
   var name = $('newName').value.trim();
