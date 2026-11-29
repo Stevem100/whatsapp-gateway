@@ -96,6 +96,13 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .toast.err{border-left-color:var(--red)}
 .ok-msg{color:var(--green);font-size:13px}
 .err-msg{color:var(--red);font-size:13px;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+th{color:var(--dim);text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.5px}
+td{padding:8px;border-bottom:1px solid var(--panel2);vertical-align:top}
+td.mono{font-family:monospace;font-size:12px}
+.balance{color:var(--green);font-weight:700}
+.toggle{cursor:pointer}
+input.sm,select.sm{padding:6px 8px;font-size:13px}
 </style>
 </head>
 <body>
@@ -140,6 +147,28 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <button id="sendBtn">Send</button>
     <span id="sendResult" class="muted"></span>
   </div>
+</section>
+
+<section class="card">
+  <h2>My account &amp; keys</h2>
+  <div id="acctBox"><div class="muted">enter a key above to load account info</div></div>
+  <div class="row" style="margin-top:12px">
+    <input id="newKeyName" placeholder="key label e.g. production" style="min-width:200px">
+    <button id="newKeyBtn" class="ghost">Create API key</button>
+  </div>
+  <div id="newKeyResult" class="muted" style="margin-top:8px"></div>
+</section>
+
+<section class="card" id="adminCard" style="display:none">
+  <h2>Users &amp; billing <span class="muted" style="text-transform:none">(master / admin key)</span></h2>
+  <div class="row">
+    <input id="newUsername" placeholder="username e.g. shopowner" style="min-width:170px">
+    <input id="newUserCredits" type="number" min="0" placeholder="credits" class="sm" style="width:90px">
+    <button id="newUserBtn">Create user</button>
+    <span id="newUserResult" class="muted"></span>
+  </div>
+  <div id="usersTable"><div class="muted" style="margin-top:10px">loading…</div></div>
+  <div class="muted" id="costNote" style="margin-top:8px"></div>
 </section>
 
 </main>
@@ -249,6 +278,81 @@ function loadSessions(){
   });
 }
 
+var ME = null;
+function loadAccount(){
+  if (!KEY) { $('acctBox').innerHTML = '<div class="muted">enter a key above to load account info</div>'; $('adminCard').style.display = 'none'; return; }
+  api('/me').then(function(d){
+    ME = d;
+    var a = d.account || {};
+    var usage = d.usage24h || {};
+    var html =
+      '<div class="row" style="margin-top:6px">' +
+      '<span class="chip on">' + esc(a.username || 'master') + '</span>' +
+      '<span class="chip">role: ' + esc(a.role || 'admin') + '</span>' +
+      (a.billing === 'exempt' ? '<span class="chip">billing: exempt</span>' : '<span class="chip on">balance: <b class="balance">' + esc(a.credits == null ? '?' : a.credits) + '</b> credits</span>') +
+      '<span class="chip">' + esc(d.costPerMessage == null ? '?' : d.costPerMessage) + ' credit/message</span>' +
+      (usage.recipients != null ? '<span class="chip">24h: ' + esc(usage.recipients) + ' recipients</span>' : '') +
+      '</div>';
+    if (a.dailyLimit) html += '<div class="muted" style="margin-top:6px">daily limit: ' + esc(a.dailyLimit) + ' sends/24h</div>';
+    $('acctBox').innerHTML = html;
+    loadKeys();
+    $('adminCard').style.display = (a.role === 'admin') ? '' : 'none';
+    if (a.role === 'admin') loadUsers();
+  }).catch(function(e){
+    $('acctBox').innerHTML = '<div class="err-msg">' + esc(e.message) + '</div>';
+    $('adminCard').style.display = 'none';
+  });
+}
+
+function loadKeys(){
+  api('/me/keys').then(function(d){
+    var ks = d.keys || [];
+    if (!ks.length) { $('acctBox').insertAdjacentHTML('beforeend', '<div class="muted" style="margin-top:8px">no extra keys — using your main key</div>'); return; }
+    var rows = ks.map(function(k){
+      return '<tr><td class="mono">' + esc(k.hint || '') + '</td><td>' + esc(k.name || '') + '</td>' +
+        '<td>' + (k.active ? '<span class="chip on">active</span>' : '<span class="chip">revoked</span>') + '</td>' +
+        '<td>' + (k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : 'never') + '</td>' +
+        '<td>' + (k.active ? '<button class="danger" data-kact="revoke" data-kid="' + esc(k.id) + '">Revoke</button>' : '') + '</td></tr>';
+    }).join('');
+    $('acctBox').insertAdjacentHTML('beforeend',
+      '<table><tr><th>key</th><th>label</th><th>status</th><th>last used</th><th></th></tr>' + rows + '</table>');
+  }).catch(function(){});
+}
+
+function renderUsers(d){
+  var users = d.users || [];
+  var rows = users.map(function(u){
+    var toggle = '<span class="toggle" data-uact="toggle" data-uid="' + esc(u.id) + '" data-active="' + (u.active ? '1' : '') + '">' +
+      (u.active ? '<span class="chip on">active</span>' : '<span class="chip">disabled</span>') + '</span>';
+    return '<tr><td>' + esc(u.username) + '</td>' +
+      '<td>' + esc(u.role || 'user') + '</td>' +
+      '<td class="balance">' + esc(u.credits == null ? 0 : u.credits) + '</td>' +
+      '<td>' + esc(u.sessionCount == null ? '-' : u.sessionCount) + ' / ' + esc(u.keyCount == null ? '-' : u.keyCount) + '</td>' +
+      '<td>' + toggle + '</td>' +
+      '<td><form data-uact="topup" data-uid="' + esc(u.id) + '" class="row" style="gap:6px;display:inline-flex">' +
+      '<input class="sm" type="number" placeholder="±credits" style="width:90px" data-role="amt">' +
+      '<button class="ghost sm" type="submit">Top-up</button></form></td>' +
+      '<td><button class="ghost sm" data-uact="issuekey" data-uid="' + esc(u.id) + '">Issue key</button></td>' +
+      '</tr>';
+  }).join('');
+  $('usersTable').innerHTML =
+    '<table><tr><th>user</th><th>role</th><th>credits</th><th>sessions/keys</th><th>status</th><th>top-up</th><th></th></tr>' + rows + '</table>';
+  $('costNote').textContent = 'each outbound recipient costs ' + (ME ? ME.costPerMessage : '?') + ' credit(s) — failed sends and broadcast targets are refunded automatically';
+}
+
+function loadUsers(){
+  api('/users').then(renderUsers).catch(function(e){
+    $('usersTable').innerHTML = '<div class="err-msg">' + esc(e.message) + '</div>';
+  });
+}
+
+function showNewKey(d){
+  var k = (d && d.apiKey && d.apiKey.key) || '';
+  $('newKeyResult').innerHTML = k
+    ? '<span class="ok-msg">New key (copy now, shown once): <b style="user-select:all">' + esc(k) + '</b></span>'
+    : '';
+}
+
 function closeModal(){
   $('qrModal').classList.remove('open');
   if (QR_TIMER) { clearInterval(QR_TIMER); QR_TIMER = null; }
@@ -319,15 +423,91 @@ document.addEventListener('click', function(e){
   if (e.target.id === 'qrModal' || e.target.id === 'qrClose') closeModal();
 });
 
+document.addEventListener('click', function(e){
+  // API key revoke buttons (My account card)
+  var kb = e.target.closest('button[data-kact="revoke"]');
+  if (kb) {
+    if (!confirm('Revoke this key? Apps using it will stop working.')) return;
+    api('/me/keys/' + kb.getAttribute('data-kid'), { method: 'DELETE' })
+      .then(function(){ toast('Key revoked'); loadAccount(); })
+      .catch(function(err){ toast(err.message, true); });
+    return;
+  }
+  // user status toggle (admin card)
+  var tg = e.target.closest('.toggle[data-uact="toggle"]');
+  if (tg) {
+    var uid = tg.getAttribute('data-uid');
+    var active = !!tg.getAttribute('data-active');
+    api('/users/' + uid, { method: 'PATCH', body: { active: !active } })
+      .then(function(){ toast(active ? 'User disabled' : 'User enabled'); loadUsers(); })
+      .catch(function(err){ toast(err.message, true); });
+    return;
+  }
+  var ik = e.target.closest('button[data-uact="issuekey"]');
+  if (ik) {
+    var uid2 = ik.getAttribute('data-uid');
+    api('/users/' + uid2 + '/keys', { method: 'POST', body: { name: 'dashboard' } })
+      .then(function(d){
+        var k = d && d.apiKey && d.apiKey.key ? d.apiKey.key : '';
+        if (k) {
+          prompt('New key for this user (copy now, shown once):', k);
+        }
+        loadUsers();
+      })
+      .catch(function(err){ toast(err.message, true); });
+    return;
+  }
+});
+
+document.addEventListener('submit', function(e){
+  var f = e.target.closest('form[data-uact="topup"]');
+  if (f) {
+    e.preventDefault();
+    var uid = f.getAttribute('data-uid');
+    var amtEl = f.querySelector('[data-role="amt"]');
+    var amt = parseInt(String(amtEl && amtEl.value || ''), 10);
+    if (!amt) { toast('Enter a non-zero amount (negative to debit)', true); return; }
+    api('/users/' + uid + '/topup', { method: 'POST', body: { amount: amt } })
+      .then(function(d){ toast('Balance updated: ' + d.credits + ' credits'); loadUsers(); })
+      .catch(function(err){ toast(err.message, true); });
+  }
+});
+
 $('saveKey').addEventListener('click', function(){
   KEY = $('apiKey').value.trim();
   localStorage.setItem('wg_api_key', KEY);
   api('/sessions').then(function(){
     $('keyStatus').innerHTML = '<span class="ok-msg">Key saved and valid.</span>';
     loadSessions();
+    loadAccount();
   }).catch(function(err){
     $('keyStatus').innerHTML = '<span class="err-msg">' + esc(err.message) + '</span>';
   });
+});
+
+$('newKeyBtn').addEventListener('click', function(){
+  $('newKeyResult').innerHTML = '';
+  api('/me/keys', { method: 'POST', body: { name: $('newKeyName').value.trim() || 'dashboard' } })
+    .then(function(d){ $('newKeyName').value = ''; showNewKey(d); loadAccount(); })
+    .catch(function(err){ $('newKeyResult').innerHTML = '<span class="err-msg">' + esc(err.message) + '</span>' });
+});
+
+$('newUserBtn').addEventListener('click', function(){
+  var username = $('newUsername').value.trim();
+  if (!username) { toast('Enter a username first', true); return; }
+  $('newUserBtn').disabled = true;
+  api('/users', { method: 'POST', body: {
+      username: username,
+      credits: parseInt($('newUserCredits').value || '0', 10) || 0,
+    } })
+    .then(function(d){
+      $('newUsername').value = ''; $('newUserCredits').value = '';
+      var k = d && d.apiKey && d.apiKey.key ? d.apiKey.key : '';
+      $('newUserResult').innerHTML = k ? 'created — key: <b style="user-select:all">' + esc(k) + '</b> (shown once)' : 'created';
+      loadUsers();
+    })
+    .catch(function(err){ $('newUserResult').innerHTML = '<span class="err-msg">' + esc(err.message) + '</span>'; })
+    .then(function(){ $('newUserBtn').disabled = false; });
 });
 
 $('createBtn').addEventListener('click', function(){
@@ -365,8 +545,10 @@ $('sendBtn').addEventListener('click', function(){
 
 loadHealth();
 loadSessions();
+loadAccount();
 setInterval(loadHealth, 15000);
 setInterval(loadSessions, 10000);
+setInterval(loadAccount, 20000);
 </script>
 </body>
 </html>

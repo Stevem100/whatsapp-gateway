@@ -4,11 +4,19 @@ const express = require('express')
 const prisma = require('../db')
 const stores = require('../stores')
 const { HttpError, ah } = require('../utils/helpers')
+const { isPrivileged, assertOwnedByScope } = require('../access')
 
 const router = express.Router()
 
 async function findStoreOr404(id) {
   return stores.getStoreOr404(id)
+}
+
+// Scope guard: after loading a store (or product), regular users must own the
+// store's session, otherwise it is invisible (404).
+async function assertStoreInScope(req, storeRow) {
+  if (isPrivileged(req.principal)) return
+  await assertOwnedByScope(req.principal, storeRow.sessionId)
 }
 
 function serialize(row, extras = {}) {
@@ -37,16 +45,16 @@ function serialize(row, extras = {}) {
   }
 }
 
-async function validateStoreBody(body, { partial = false, current = null } = {}) {
+async function validateStoreBody(body, { partial = false, current = null, req = null } = {}) {
   const out = {}
   const types = stores.STORE_TYPES
   if (!partial || body.sessionId !== undefined) {
     const sessionId = String(body.sessionId || '').trim()
     if (!sessionId) throw new HttpError(400, 'Field "sessionId" is required')
-    // accept session id or unique session name, store the resolved id
-    const session = await prisma.session.findFirst({
-      where: { OR: [{ id: sessionId }, { name: sessionId }] },
-    })
+    // accept session id or session name, store the resolved id; scoped to caller
+    const where = { OR: [{ id: sessionId }, { name: sessionId }] }
+    if (req && !isPrivileged(req.principal)) where.userId = req.principal.user.id
+    const session = await prisma.session.findFirst({ where })
     if (!session) throw new HttpError(404, 'Session not found')
     out.sessionId = session.id
   }
@@ -133,15 +141,24 @@ function safeParse(jsonStr) {
 router.get('/', ah(async (req, res) => {
   const where = req.query.sessionId ? { sessionId: String(req.query.sessionId) } : {}
   const rows = await prisma.store.findMany({ where, orderBy: { createdAt: 'asc' } })
+  const visible = []
+  for (const r of rows) {
+    try {
+      await assertStoreInScope(req, r)
+      visible.push(r)
+    } catch {
+      /* foreign store: skip */
+    }
+  }
   const counts = await Promise.all(
-    rows.map((r) => prisma.product.count({ where: { storeId: r.id } }))
+    visible.map((r) => prisma.product.count({ where: { storeId: r.id } }))
   )
-  res.json({ stores: rows.map((r, i) => serialize(r, { productCount: counts[i] })) })
+  res.json({ stores: visible.map((r, i) => serialize(r, { productCount: counts[i] })) })
 }))
 
 // POST /api/stores
 router.post('/', ah(async (req, res) => {
-  const data = await validateStoreBody(req.body || {})
+  const data = await validateStoreBody(req.body || {}, { req })
   const row = await prisma.store.create({ data })
   res.status(201).json({ store: serialize(row, { productCount: 0 }) })
 }))
@@ -149,6 +166,7 @@ router.post('/', ah(async (req, res) => {
 // GET /api/stores/:id
 router.get('/:id', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const [productCount, orderCount] = await Promise.all([
     prisma.product.count({ where: { storeId: row.id } }),
     prisma.order.count({ where: { storeId: row.id } }),
@@ -159,7 +177,8 @@ router.get('/:id', ah(async (req, res) => {
 // PATCH /api/stores/:id
 router.patch('/:id', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
-  const data = await validateStoreBody(req.body || {}, { partial: true, current: row })
+  await assertStoreInScope(req, row)
+  const data = await validateStoreBody(req.body || {}, { partial: true, current: row, req })
   const updated = await prisma.store.update({ where: { id: row.id }, data })
   res.json({ store: serialize(updated) })
 }))
@@ -167,6 +186,7 @@ router.patch('/:id', ah(async (req, res) => {
 // DELETE /api/stores/:id
 router.delete('/:id', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   await prisma.store.delete({ where: { id: row.id } })
   res.json({ ok: true })
 }))
@@ -174,6 +194,7 @@ router.delete('/:id', ah(async (req, res) => {
 // POST /api/stores/:id/test
 router.post('/:id/test', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const result = await stores.testConnection(row)
   res.json(result)
 }))
@@ -181,6 +202,7 @@ router.post('/:id/test', ah(async (req, res) => {
 // POST /api/stores/:id/sync — pull products from the platform into the cache
 router.post('/:id/sync', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const synced = await stores.syncProducts(row)
   const total = await prisma.product.count({ where: { storeId: row.id } })
   res.json({ ok: true, synced, total })
@@ -189,6 +211,7 @@ router.post('/:id/sync', ah(async (req, res) => {
 // GET /api/stores/:id/products
 router.get('/:id/products', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const products = await prisma.product.findMany({
     where: { storeId: row.id },
     orderBy: { createdAt: 'asc' },
@@ -200,6 +223,7 @@ router.get('/:id/products', ah(async (req, res) => {
 // POST /api/stores/:id/products — create/replace a product manually
 router.post('/:id/products', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const body = req.body || {}
   const name = String(body.name || '').trim()
   if (!name) throw new HttpError(400, 'Field "name" is required')
@@ -237,6 +261,7 @@ router.post('/:id/products', ah(async (req, res) => {
 // PATCH /api/stores/:id/products/:pid
 router.patch('/:id/products/:pid', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const product = await prisma.product.findUnique({ where: { id: req.params.pid } })
   if (!product || product.storeId !== row.id) throw new HttpError(404, 'Product not found')
   const body = req.body || {}
@@ -258,6 +283,7 @@ router.patch('/:id/products/:pid', ah(async (req, res) => {
 // DELETE /api/stores/:id/products/:pid
 router.delete('/:id/products/:pid', ah(async (req, res) => {
   const row = await findStoreOr404(req.params.id)
+  await assertStoreInScope(req, row)
   const product = await prisma.product.findUnique({ where: { id: req.params.pid } })
   if (!product || product.storeId !== row.id) throw new HttpError(404, 'Product not found')
   await prisma.product.delete({ where: { id: product.id } })

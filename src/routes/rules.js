@@ -1,19 +1,11 @@
 const express = require('express')
 const prisma = require('../db')
 const { HttpError, ah } = require('../utils/helpers')
+const { findSessionOr404 } = require('../access')
 
 const router = express.Router({ mergeParams: true })
 
 const MATCH_TYPES = ['exact', 'contains', 'starts_with', 'regex']
-
-// Resolve a session by its id OR by its unique name (nicer for raw API/curl use).
-async function findSessionOr404(idOrName) {
-  const row = await prisma.session.findFirst({
-    where: { OR: [{ id: idOrName }, { name: idOrName }] },
-  })
-  if (!row) throw new HttpError(404, 'Session not found')
-  return row
-}
 
 function validateRule(body, { partial = false } = {}) {
   const out = {}
@@ -55,7 +47,7 @@ function validateRule(body, { partial = false } = {}) {
 
 // GET /api/sessions/:id/rules
 router.get('/', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const rules = await prisma.botRule.findMany({
     where: { sessionId: session.id },
     orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
@@ -65,7 +57,7 @@ router.get('/', ah(async (req, res) => {
 
 // POST /api/sessions/:id/rules
 router.post('/', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const data = validateRule(req.body || {})
   const rule = await prisma.botRule.create({ data: { ...data, sessionId: session.id } })
   res.status(201).json({ rule })
@@ -73,7 +65,7 @@ router.post('/', ah(async (req, res) => {
 
 // PATCH /api/sessions/:id/rules/:ruleId
 router.patch('/:ruleId', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const existing = await prisma.botRule.findUnique({ where: { id: req.params.ruleId } })
   if (!existing || existing.sessionId !== session.id) throw new HttpError(404, 'Rule not found')
   const data = validateRule(req.body || {}, { partial: true })
@@ -83,7 +75,7 @@ router.patch('/:ruleId', ah(async (req, res) => {
 
 // DELETE /api/sessions/:id/rules/:ruleId
 router.delete('/:ruleId', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const existing = await prisma.botRule.findUnique({ where: { id: req.params.ruleId } })
   if (!existing || existing.sessionId !== session.id) throw new HttpError(404, 'Rule not found')
   await prisma.botRule.delete({ where: { id: existing.id } })

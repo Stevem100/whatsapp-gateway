@@ -16,6 +16,27 @@ const storesRouter = require('./routes/stores')
 const ordersRouter = require('./routes/orders')
 const broadcastsRouter = require('./routes/broadcasts')
 const botRouter = require('./routes/bot')
+const usersRouter = require('./routes/users')
+const meRouter = require('./routes/me')
+const billingRouter = require('./routes/billing')
+const billing = require('./billing')
+
+// One-time seed: create the operator admin account when the users table is
+// empty so a fresh deployment can log into the dashboard immediately.
+async function seedAdminUser() {
+  try {
+    const count = await prisma.user.count()
+    if (count > 0) return
+    const user = await prisma.user.create({
+      data: { username: config.adminUsername, role: 'admin', credits: 0 },
+    })
+    const { key, row } = await billing.issueKey(user.id, 'default')
+    console.log(`[gateway] seeded admin user "${user.username}" (${user.id})`)
+    console.log(`[gateway] admin API key (shown once): ${key}`)
+  } catch (err) {
+    console.error(`[gateway] admin seed failed: ${err.message}`)
+  }
+}
 
 function buildApp() {
   const app = express()
@@ -39,22 +60,34 @@ function buildApp() {
   // wrapped in ah() so a Prisma failure returns a 500 JSON error instead of
   // becoming an unhandled rejection that kills the whole process (Node >= 15)
   app.get('/api/health', ah(async (req, res) => {
-    const sessions = await prisma.session.findMany({ select: { status: true } })
+    const [sessions, users] = await Promise.all([
+      prisma.session.findMany({ select: { status: true } }),
+      prisma.user.count().catch(() => -1),
+    ])
     res.json({
       ok: true,
       service: 'whatsapp-gateway',
-      version: '1.0.0',
+      version: '1.1.0',
       uptimeSec: Math.floor(process.uptime()),
       authRequired: true,
       keyHint: config.apiKeyHint || null,
+      multiUser: true,
+      costPerMessage: config.costPerMessage,
       node: process.version,
       cwd: process.cwd(),
+      users: users >= 0 ? users : undefined,
       sessions: {
         total: sessions.length,
         connected: sessions.filter((s) => s.status === 'connected').length,
       },
     })
   }))
+
+  // multi-user + billing (mounted BEFORE the session routers is fine:
+  // express matches exact paths first here since /api/users etc. are distinct)
+  app.use('/api/users', usersRouter)
+  app.use('/api/me', meRouter)
+  app.use('/api/billing', billingRouter)
 
   app.use('/api/sessions/:id/groups', requireApiKey, groupsRouter)
   app.use('/api/sessions/:id/messages', requireApiKey, messagesRouter)
@@ -94,8 +127,10 @@ function startServer() {
   const app = buildApp()
   const server = app.listen(config.port, () => {
     console.log(`[gateway] WhatsApp gateway listening on http://localhost:${config.port}`)
-    console.log(`[gateway] API base: /api  |  auth: x-api-key  |  db: ${config.autoReconnect ? 'auto-reconnect on' : 'auto-reconnect off'}`)
+    console.log(`[gateway] API base: /api  |  auth: x-api-key (master) or wgk_ user key  |  billing: ${config.costPerMessage} credit/message  |  db: ${config.autoReconnect ? 'auto-reconnect on' : 'auto-reconnect off'}`)
   })
+
+  seedAdminUser()
 
   const shutdown = async (signal) => {
     console.log(`[gateway] ${signal} received, shutting down...`)

@@ -7,8 +7,25 @@ const stores = require('../stores')
 const sessionManager = require('../wa/sessionManager')
 const { HttpError, ah, normalizeToJid } = require('../utils/helpers')
 const { forwardEvent } = require('../webhook/forwarder')
+const { isPrivileged, assertOwnedByScope } = require('../access')
 
 const router = express.Router()
+
+// Scope guard: regular users may only touch orders whose session they own.
+async function assertOrderInScope(req, orderRow) {
+  if (isPrivileged(req.principal)) return
+  await assertOwnedByScope(req.principal, orderRow.sessionId)
+}
+
+// Session ids the principal is allowed to see (null = all sessions).
+async function visibleSessionIds(req) {
+  if (isPrivileged(req.principal)) return null
+  const sessions = await prisma.session.findMany({
+    where: { userId: req.principal.user.id },
+    select: { id: true },
+  })
+  return sessions.map((s) => s.id)
+}
 
 function serialize(row) {
   const store = row.store || null
@@ -62,6 +79,8 @@ async function notifyCustomer(order, text) {
 // GET /api/orders?sessionId=&storeId=&chatJid=&status=&paymentStatus=&limit=
 router.get('/', ah(async (req, res) => {
   const where = {}
+  const scopeIds = await visibleSessionIds(req)
+  if (scopeIds !== null) where.sessionId = { in: scopeIds }
   if (req.query.sessionId) where.sessionId = String(req.query.sessionId)
   if (req.query.storeId) where.storeId = String(req.query.storeId)
   if (req.query.chatJid) where.chatJid = String(req.query.chatJid)
@@ -80,12 +99,14 @@ router.get('/', ah(async (req, res) => {
 // GET /api/orders/:id
 router.get('/:id', ah(async (req, res) => {
   const row = await findOrderOr404(req.params.id)
+  await assertOrderInScope(req, row)
   res.json({ order: serialize(row) })
 }))
 
 // POST /api/orders/:id/mark-paid  { paymentRef?, notify? }
 router.post('/:id/mark-paid', ah(async (req, res) => {
   const row = await findOrderOr404(req.params.id)
+  await assertOrderInScope(req, row)
   const body = req.body || {}
   if (row.paymentStatus === 'paid') {
     return res.json({ ok: true, order: serialize(row), alreadyPaid: true })
@@ -123,6 +144,7 @@ router.post('/:id/mark-paid', ah(async (req, res) => {
 // POST /api/orders/:id/cancel  { notify?, reason? }
 router.post('/:id/cancel', ah(async (req, res) => {
   const row = await findOrderOr404(req.params.id)
+  await assertOrderInScope(req, row)
   if (row.status === 'cancelled') {
     return res.json({ ok: true, order: serialize(row), alreadyCancelled: true })
   }
@@ -158,6 +180,7 @@ router.post('/:id/cancel', ah(async (req, res) => {
 // POST /api/orders/:id/notify  { text }
 router.post('/:id/notify', ah(async (req, res) => {
   const row = await findOrderOr404(req.params.id)
+  await assertOrderInScope(req, row)
   const text = String((req.body && req.body.text) || '').trim()
   if (!text) throw new HttpError(400, 'Field "text" is required')
   const notified = await notifyCustomer(row, text)
@@ -167,6 +190,7 @@ router.post('/:id/notify', ah(async (req, res) => {
 // POST /api/orders/:id/payment-link — resend the payment URL / instructions
 router.post('/:id/payment-link', ah(async (req, res) => {
   const row = await findOrderOr404(req.params.id)
+  await assertOrderInScope(req, row)
   if (row.paymentStatus === 'paid') throw new HttpError(409, 'Order is already paid')
   if (row.status === 'cancelled') throw new HttpError(409, 'Order is cancelled')
   const message = row.paymentUrl

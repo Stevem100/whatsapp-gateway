@@ -1,6 +1,6 @@
 # WhatsApp Gateway — REST API Reference
 
-Version 1.0.0 · Base URL `/api` · JSON over HTTP
+Version 1.1.0 (multi-user + billing) · Base URL `/api` · JSON over HTTP
 
 A self-hosted multi-session WhatsApp bot gateway built on the WhatsApp Web
 multi-device protocol ([Baileys](https://github.com/WhiskeySockets/Baileys)).
@@ -45,6 +45,26 @@ Comparison is timing-safe. On failure you get:
 The default development key is `wg-dev-key-change-me` (set via `API_KEY` in
 `.env` — change it before exposing the gateway).
 
+### 2.1 Master key vs user keys (v1.1)
+
+Two credential types exist:
+
+| Credential | Prefix | Scope | Billing |
+| --- | --- | --- | --- |
+| Master key (env `API_KEY`) | usually `wg-...` | Everything: all sessions, all users, billing admin | Never billed |
+| User API key | `wgk_...` | Only the owning account's sessions/stores/orders/broadcasts | Billed per outbound recipient |
+
+User keys work in all three styles:
+
+```bash
+curl -H "x-api-key: wgk_abc..." http://localhost:3030/api/sessions
+curl -H "Authorization: Bearer wgk_abc..." http://localhost:3030/api/sessions
+curl "http://localhost:3030/api/sessions?api_key=wgk_abc..."
+```
+
+Foreign sessions return `404` for user keys — their existence is not leaked.
+See section 15 for account and billing endpoints.
+
 ## 3. Conventions
 
 - **Content type**: all requests and responses are `application/json` unless noted.
@@ -59,8 +79,10 @@ The default development key is `wg-dev-key-change-me` (set via `API_KEY` in
 | Status | Meaning |
 | --- | --- |
 | `400` | Validation error (missing/invalid field, bad JSON, malformed JID/invite code) |
-| `401` | Missing or invalid API key |
-| `404` | Session, rule, store, product, order, broadcast or route not found |
+| `401` | Missing or invalid API key, or the user account/key was disabled |
+| `402` | Insufficient credits (billing) or daily send limit reached |
+| `403` | Key is valid but not an admin/master key (admin-only endpoint) |
+| `404` | Session, rule, store, product, order, broadcast, user or route not found (foreign resources also 404) |
 | `409` | Duplicate session name, or action requires a `connected` session (send, broadcast, groups) |
 | `413` | Body larger than 25 MB, or media exceeds `MAX_MEDIA_BYTES` |
 | `500` | Internal error (includes send timeout after 60 s) |
@@ -118,6 +140,20 @@ The default development key is `wg-dev-key-change-me` (set via `API_KEY` in
 | 46 | `GET` | `/api/broadcasts/:id` | yes | Job detail + per-target results |
 | 47 | `POST` | `/api/broadcasts/:id/cancel` | yes | Cancel a queued/running job |
 | 48 | `DELETE` | `/api/broadcasts/:id` | yes | Delete a finished job record |
+| 49 | `PATCH` | `/api/sessions/:id` | admin | Assign/unassign the session owner |
+| 50 | `GET` | `/api/me` | yes | My account, balance, 24h usage |
+| 51 | `GET` | `/api/me/usage` | yes | My metered usage + credit ledger |
+| 52 | `GET` | `/api/me/keys` | yes | List my API keys (masked) |
+| 53 | `POST` | `/api/me/keys` | yes | Issue a new key for my account |
+| 54 | `DELETE` | `/api/me/keys/:keyId` | yes | Revoke one of my keys |
+| 55 | `GET` | `/api/users` | admin | List user accounts |
+| 56 | `POST` | `/api/users` | admin | Create user + first API key |
+| 57 | `GET` | `/api/users/:id` | admin | User detail, keys, recent transactions |
+| 58 | `PATCH` | `/api/users/:id` | admin | Toggle active, role, daily limit, note |
+| 59 | `POST` | `/api/users/:id/topup` | admin | Adjust credit balance (±) |
+| 60 | `POST` | `/api/users/:id/keys` | admin | Issue an extra key for a user |
+| 61 | `DELETE` | `/api/users/:id/keys/:keyId` | admin | Revoke a user's key |
+| 62 | `GET` | `/api/billing/summary` | admin | Fleet-wide billing overview |
 | — | `GET` | `/` | no | Service info banner |
 
 ## 5. Health & service info
@@ -992,7 +1028,106 @@ returns its native payment URL — point `baseUrl` + credentials at your store,
 sync the catalog, done. For your own coded site implement the two-endpoint
 contract from section 9.
 
-## 15. Configuration reference
+## 15. Multi-user & billing (v1.1)
+
+The gateway is multi-tenant. Every session, store, order and broadcast belongs
+to a user account; the master key (operator) sees and manages everything.
+
+### 15.1 How it works
+
+- **Accounts** are created by the operator with `POST /api/users`. Creating a
+  user immediately returns its first `wgk_...` API key (plaintext, shown once).
+- **Scoping**: with a user key, all list/detail endpoints only return the
+  account's own resources. Sessions may share names across accounts (two users
+  can each have a session named `main`).
+- **Billing**: each outbound recipient costs `COST_PER_MESSAGE` credits
+  (default 1). Single sends are charged **after** a confirmed delivery — failed
+  attempts cost nothing. Broadcasts are **pre-charged** (`targets × cost`) and
+  failed targets are refunded when the job finishes. Master and admin keys are
+  exempt unless `BILL_ADMINS=true`.
+- **Daily limit** (optional, `dailyLimit`) caps billed recipients per rolling
+  24h window; `0` disables the cap.
+- **Ledger**: every balance change is recorded in `CreditTx` and metered usage
+  in `UsageEvent` — the basis for invoices and reports.
+
+### 15.2 Operator: create a customer account
+
+```bash
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"username":"acme","credits":100,"note":"Acme Ltd","dailyLimit":0}' \
+  http://localhost:3030/api/users
+```
+
+```json
+201 Created
+{
+  "user": { "id": "clx…", "username": "acme", "role": "user", "credits": 100, ... },
+  "apiKey": { "id": "clx…", "name": "default", "key": "wgk_7f3c…" }
+}
+```
+
+Hand `wgk_7f3c…` to the customer — it is their gateway credential.
+
+### 15.3 Operator: manage balances and accounts
+
+```bash
+# top up 500 credits
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"amount":500,"reason":"invoice 2026-001"}' \
+  http://localhost:3030/api/users/$USER_ID/topup
+
+# debit 50 (e.g. manual correction) and disable an account
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"amount":-50}' http://localhost:3030/api/users/$USER_ID/topup
+curl -X PATCH -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"active":false}' http://localhost:3030/api/users/$USER_ID
+
+# revoke a compromised key, issue a fresh one
+curl -X DELETE -H "x-api-key: $API_KEY" http://localhost:3030/api/users/$USER_ID/keys/$KEY_ID
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"name":"after-reissue"}' http://localhost:3030/api/users/$USER_ID/keys
+
+# assign an existing (legacy) session to a user, or take it back
+curl -X PATCH -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"userId":"clx…"}' http://localhost:3030/api/sessions/$SESSION_ID
+
+# fleet overview
+curl -H "x-api-key: $API_KEY" http://localhost:3030/api/billing/summary
+```
+
+### 15.4 Customer: self-service with a user key
+
+```bash
+# who am I, what's my balance, how much does a message cost?
+curl -H "x-api-key: wgk_..." http://localhost:3030/api/me
+
+# usage for the last 30 days (events + credit ledger)
+curl -H "x-api-key: wgk_..." "http://localhost:3030/api/me/usage?days=30"
+
+# manage my own keys (masked listing; plaintext shown once at creation)
+curl -H "x-api-key: wgk_..." http://localhost:3030/api/me/keys
+curl -X POST -H "x-api-key: wgk_..." -H "content-type: application/json" \
+  -d '{"name":"production"}' http://localhost:3030/api/me/keys
+curl -X DELETE -H "x-api-key: wgk_..." http://localhost:3030/api/me/keys/$KEY_ID
+```
+
+Out-of-credit responses:
+
+```json
+402 Payment Required
+{ "error": "Insufficient credits: need 1, balance 0" }
+```
+
+### 15.5 Collecting payments (top-up integration point)
+
+The credit system is provider-agnostic: wire M-Pesa / Stripe / manual payments
+by calling `POST /api/users/:id/topup` when money arrives (webhook, callback or
+dashboard button). The gateway ships with admin top-ups only; no payment
+provider is bundled.
+
+---
+
+## 16. Configuration reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -1004,6 +1139,10 @@ contract from section 9.
 | `RECONNECT_MAX_ATTEMPTS` | `8` | Retries before giving up |
 | `RECONNECT_DELAY_MS` | `5000` | Delay between retries |
 | `MAX_MEDIA_BYTES` | `26214400` (25 MB) | Outbound media size cap |
+| `ADMIN_USERNAME` | `admin` | Username of the auto-seeded operator account (created on first boot only) |
+| `COST_PER_MESSAGE` | `1` | Credits charged per outbound recipient |
+| `BILL_ADMINS` | `false` | Also bill admin accounts |
+| `MAX_KEYS_PER_USER` | `10` | Active API keys per user account |
 
 Machine-readable spec: [`docs/openapi.yaml`](./openapi.yaml) (OpenAPI 3.0 —
 import into Postman, Insomnia or Swagger UI).

@@ -4,6 +4,7 @@
 const prisma = require('./db')
 const sessionManager = require('./wa/sessionManager')
 const { normalizeToJid } = require('./utils/helpers')
+const billing = require('./billing')
 
 const running = new Set() // broadcast ids currently in-flight in this process
 
@@ -64,6 +65,13 @@ async function runJob(broadcastId) {
         results: JSON.stringify(results),
       },
     })
+
+    // Billing: refund credits for every target that failed delivery.
+    if (job.userId && failed > 0) {
+      await billing
+        .refundBroadcastFailures(job.userId, broadcastId, failed)
+        .catch((err) => console.error(`[broadcast] refund for ${broadcastId} failed: ${err.message}`))
+    }
   } catch (err) {
     console.error(`[broadcast] job ${broadcastId} crashed: ${err.message}`)
     await prisma.broadcast.update({
@@ -76,17 +84,22 @@ async function runJob(broadcastId) {
 }
 
 // Creates + validates the job row, then kicks off the runner.
-async function createBroadcast({ sessionId, message, targets, minDelayMs, maxDelayMs }) {
+// principal: request principal (null for internal/system jobs). Billing:
+// billable principals are pre-charged targets x cost; failed targets are
+// refunded by the worker after the run.
+async function createBroadcast({ sessionId, message, targets, minDelayMs, maxDelayMs }, principal = null) {
   if (!sessionId) throw badRequest('Field "sessionId" is required')
   if (!message || !String(message).trim()) throw badRequest('Field "message" is required')
   if (!Array.isArray(targets) || !targets.length) {
     throw badRequest('Field "targets" is required: an array of phone numbers or JIDs (phones and @g.us groups)')
   }
   if (targets.length > 500) throw badRequest('Too many targets (max 500 per broadcast)')
-  // accept session id or unique session name
-  const session = await prisma.session.findFirst({
-    where: { OR: [{ id: sessionId }, { name: sessionId }] },
-  })
+  // accept session id or session name, scoped to the caller
+  const where = { OR: [{ id: sessionId }, { name: sessionId }] }
+  if (principal && principal.user && !principal.master && !principal.admin) {
+    where.userId = principal.user.id
+  }
+  const session = await prisma.session.findFirst({ where: where })
   if (!session) {
     const err = new Error('Session not found')
     err.status = 404
@@ -99,9 +112,15 @@ async function createBroadcast({ sessionId, message, targets, minDelayMs, maxDel
     throw err
   }
   const jids = targets.map((t) => normalizeToJid(t))
+  // Pre-charge BEFORE creating the job row so an unfunded request cannot
+  // create a queued orphan. The worker refunds failed targets afterwards.
+  if (principal && principal.user) {
+    await billing.chargeBroadcast(principal, session, jids.length, null)
+  }
   const row = await prisma.broadcast.create({
     data: {
       sessionId: session.id,
+      userId: session.userId,
       message: String(message),
       targets: JSON.stringify(jids),
       total: jids.length,

@@ -3,17 +3,10 @@ const prisma = require('../db')
 const config = require('../config')
 const sessionManager = require('../wa/sessionManager')
 const { HttpError, ah, normalizeToJid } = require('../utils/helpers')
+const { findSessionOr404 } = require('../access')
+const billing = require('../billing')
 
 const router = express.Router({ mergeParams: true })
-
-// Resolve a session by its id OR by its unique name (nicer for raw API/curl use).
-async function findSessionOr404(idOrName) {
-  const row = await prisma.session.findFirst({
-    where: { OR: [{ id: idOrName }, { name: idOrName }] },
-  })
-  if (!row) throw new HttpError(404, 'Session not found')
-  return row
-}
 
 async function loadMedia({ mediaUrl, mediaBase64, mimetype }) {
   if (mediaBase64) {
@@ -43,7 +36,7 @@ async function loadMedia({ mediaUrl, mediaBase64, mimetype }) {
 
 // GET /api/sessions/:id/messages/chats
 router.get('/chats', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const [recent, counts] = await Promise.all([
     prisma.message.findMany({
       where: { sessionId: session.id },
@@ -77,7 +70,7 @@ router.get('/chats', ah(async (req, res) => {
 
 // GET /api/sessions/:id/messages?chatJid=&limit=&before=
 router.get('/', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200)
   const where = { sessionId: session.id }
   if (req.query.chatJid) where.remoteJid = String(req.query.chatJid)
@@ -97,7 +90,7 @@ router.get('/', ah(async (req, res) => {
 // body: { to, type: text|image|video|document|location, text, caption,
 //         mediaUrl, mediaBase64, mimetype, filename, lat, lng }
 router.post('/', ah(async (req, res) => {
-  const session = await findSessionOr404(req.params.id)
+  const session = await findSessionOr404(req.principal, req.params.id)
   const body = req.body || {}
   const jid = normalizeToJid(body.to)
   const type = String(body.type || 'text').toLowerCase()
@@ -151,8 +144,27 @@ router.post('/', ah(async (req, res) => {
       throw new HttpError(400, 'type must be one of: text, image, video, document, location')
   }
 
-  const stored = await sessionManager.sendMessage(session.id, jid, content, meta)
-  res.status(201).json({ message: stored })
+  try {
+    const stored = await sessionManager.sendMessage(session.id, jid, content, meta)
+    // Billing happens after a confirmed send: failed attempts cost nothing.
+    let charge = null
+    try {
+      charge = await billing.chargeSend(req.principal, session, 1, `session ${session.name} -> ${jid}`)
+      await billing.recordUsage(req.principal, { sessionId: session.id, kind: 'send', quantity: 1, cost: charge === null ? 0 : config.costPerMessage })
+    } catch (billErr) {
+      // Out of credits AFTER the message went out: log loudly, do not fail
+      // the caller — the balance catch-up happens on the next top-up.
+      console.error(`[billing] post-send charge failed: ${billErr.message}`)
+    }
+    const messageOut = stored && typeof stored === 'object' ? { ...stored } : stored
+    if (messageOut && typeof messageOut === 'object') {
+      messageOut.creditsCharged = charge === null ? 0 : config.costPerMessage
+    }
+    res.status(201).json({ message: messageOut })
+  } catch (err) {
+    if (err && typeof err.status === 'number') throw err
+    throw new HttpError(502, `Send failed: ${err.message}`)
+  }
 }))
 
 module.exports = router

@@ -16,8 +16,19 @@ info:
     - Broadcasts to many chats/groups with anti-ban delays
     - Receive events (messages, bot replies, orders, connection changes) via webhooks
 
-    Every route under `/api` requires the `x-api-key` header (or `?api_key=`
-    query parameter), except `GET /api/health`.
+    ## Multi-user & billing (v1.1)
+
+    The gateway is multi-tenant. Two credential types exist:
+
+    - **Master key** (env `API_KEY`) — operator superuser: sees all sessions
+      and users, manages accounts and billing, never billed.
+    - **User keys** (`wgk_...`, one account can hold several) — scoped to the
+      owning account: each user only sees their own sessions, stores, orders
+      and broadcasts. Outbound messages cost credits (402 when the balance
+      runs out); failed sends and broadcast targets are refunded.
+
+    Every route under `/api` requires `x-api-key`, `Authorization: Bearer <key>`
+    or `?api_key=`, except `GET /api/health`.
 servers:
   - url: /
     description: Same origin — this deployment (used by the /docs Swagger UI)
@@ -46,6 +57,12 @@ tags:
     description: Bulk sending jobs
   - name: Webhooks
     description: Event forwarding configuration
+  - name: Account
+    description: Self-service — who am I, my keys, my usage
+  - name: Users
+    description: Admin — user accounts and API keys (master/admin only)
+  - name: Billing
+    description: Admin — credits, top-ups and usage overview (master/admin only)
 security:
   - ApiKeyAuth: []
 
@@ -157,6 +174,32 @@ paths:
                       rules: { type: integer }
                       chats: { type: integer }
         '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      summary: Update session owner (admin/master only)
+      description: |
+        Assign the session to a user account or unassign it (`userId: null`
+        makes it an operator session). Regular user keys get 403.
+      tags: [Sessions]
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                userId:
+                  type: string
+                  nullable: true
+                  description: Target user id, or null to unassign.
+      responses:
+        '200':
+          description: OK
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The target user already owns a session with this name.
     delete:
       summary: Delete session
       description: Stops the socket and deletes the session, its history and its rules.
@@ -1164,13 +1207,347 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/me:
+    get:
+      summary: My account (works with any valid key)
+      description: |
+        Who the caller is, credit balance, price per message and rolling 24h
+        usage. With the master key the response marks billing as exempt.
+      tags: [Account]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      username: { type: string }
+                      role: { type: string, enum: [user, admin] }
+                      credits: { type: integer }
+                      active: { type: boolean }
+                      dailyLimit: { type: integer }
+                      note: { type: string, nullable: true }
+                  costPerMessage: { type: integer }
+                  activeKeys: { type: integer }
+                  usage24h:
+                    type: object
+                    properties:
+                      recipients: { type: integer }
+                      creditsSpent: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/me/usage:
+    get:
+      summary: My usage history and credit ledger
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, default: 7, minimum: 1, maximum: 90 }
+      tags: [Account]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  days: { type: integer }
+                  totals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string }
+                        events: { type: integer }
+                        recipients: { type: integer }
+                        creditsSpent: { type: integer }
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/UsageEvent' }
+                  transactions:
+                    type: array
+                    items: { $ref: '#/components/schemas/CreditTx' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/me/keys:
+    get:
+      summary: List my API keys (masked)
+      tags: [Account]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApiKey' }
+    post:
+      summary: Issue a new API key for my account
+      description: |
+        The plaintext key is returned once and never shown again. Limited to
+        MAX_KEYS_PER_USER active keys (default 10).
+      tags: [Account]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: Label, e.g. "production" }
+      responses:
+        '201':
+          description: Created (plaintext key included)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apiKey: { $ref: '#/components/schemas/ApiKeyFull' }
+        '409': { description: Key limit reached }
+
+  /api/me/keys/{keyId}:
+    delete:
+      summary: Revoke one of my keys
+      description: The last remaining active key cannot be revoked.
+      tags: [Account]
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Cannot revoke the last active key }
+
+  /api/users:
+    get:
+      summary: List user accounts (admin/master only)
+      tags: [Users]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      summary: Create a user account + first API key (admin/master only)
+      description: |
+        Creates the account and issues its first `wgk_...` API key. The
+        plaintext key is returned once. Credits can be seeded immediately.
+      tags: [Users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  description: 3-32 chars, letters/digits/dot/underscore/dash
+                credits: { type: integer, default: 0 }
+                dailyLimit: { type: integer, default: 0, description: 0 = unlimited }
+                note: { type: string }
+                role: { type: string, enum: [user, admin], default: user }
+                keyName: { type: string, default: default }
+      responses:
+        '201':
+          description: Created (plaintext key included)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  apiKey: { $ref: '#/components/schemas/ApiKeyFull' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Username already taken }
+
+  /api/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: User detail with keys and recent transactions (admin/master only)
+      tags: [Users]
+      responses:
+        '200': { description: OK }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      summary: Update a user (admin/master only)
+      description: Toggle active, change role, set dailyLimit/note.
+      tags: [Users]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                active: { type: boolean }
+                role: { type: string, enum: [user, admin] }
+                dailyLimit: { type: integer }
+                note: { type: string, nullable: true }
+      responses:
+        '200': { description: OK }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/users/{id}/topup:
+    post:
+      summary: Adjust a user's credit balance (admin/master only)
+      description: |
+        Positive amounts top up, negative amounts debit. Every change is
+        recorded in the CreditTx ledger. This is the hook where payment
+        providers (M-Pesa / Stripe callbacks) can be wired in later.
+      tags: [Billing]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: integer, description: Non-zero, negative debits }
+                reason: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  credits: { type: integer, description: New balance }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/users/{id}/keys:
+    post:
+      summary: Issue an extra API key for a user (admin/master only)
+      tags: [Users]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+      responses:
+        '201':
+          description: Created (plaintext key included)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apiKey: { $ref: '#/components/schemas/ApiKeyFull' }
+
+  /api/users/{id}/keys/{keyId}:
+    delete:
+      summary: Revoke a user's key (admin/master only)
+      tags: [Users]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/billing/summary:
+    get:
+      summary: Fleet-wide billing overview (admin/master only)
+      description: |
+        Outstanding credits across all users, all-time top-ups, usage totals
+        and the 25 most recent ledger transactions.
+      tags: [Billing]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  costPerMessage: { type: integer }
+                  billAdmins: { type: boolean }
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        username: { type: string }
+                        credits: { type: integer }
+                        active: { type: boolean }
+                  totalCreditsOutstanding: { type: integer }
+                  usage:
+                    type: object
+                    properties:
+                      events: { type: integer }
+                      recipients: { type: integer }
+                      creditsSpent: { type: integer }
+                  creditsToppedUpAllTime: { type: integer }
+                  recentTransactions:
+                    type: array
+                    items: { $ref: '#/components/schemas/CreditTx' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
 components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: x-api-key
-      description: 'Alternatively pass ?api_key= as a query parameter.'
+      description: |
+        Master key (API_KEY env) or a per-user key (wgk_...).
+        Alternatively pass ?api_key= as a query parameter.
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: 'Same keys via "Authorization: Bearer <key>" (user keys are wgk_...).'
   parameters:
     SessionId:
       name: id
@@ -1204,7 +1581,68 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: Key is valid but lacks admin rights for this action
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    PaymentRequired:
+      description: Insufficient credits for this operation (or daily limit reached)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
   schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        role: { type: string, enum: [user, admin] }
+        credits: { type: integer, description: Current credit balance }
+        active: { type: boolean }
+        dailyLimit: { type: integer, description: Max billed sends per 24h, 0 = unlimited }
+        note: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        sessionCount: { type: integer, nullable: true }
+        keyCount: { type: integer, nullable: true }
+    ApiKey:
+      type: object
+      description: Masked key listing — the plaintext is only shown once at creation.
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hint: { type: string, description: e.g. wgk_ab12cd... }
+        active: { type: boolean }
+        lastUsedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+    ApiKeyFull:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        key: { type: string, description: Plaintext wgk_... key — copy it now, never shown again }
+    CreditTx:
+      type: object
+      description: One entry of the billing ledger.
+      properties:
+        id: { type: string }
+        userId: { type: string }
+        delta: { type: integer, description: Positive top-up/refund, negative charge }
+        reason: { type: string, enum: [topup, send, broadcast, refund_broadcast, admin_adjust] }
+        detail: { type: string, nullable: true }
+        balanceAfter: { type: integer }
+        createdAt: { type: string, format: date-time }
+    UsageEvent:
+      type: object
+      description: Metered usage row for one send or broadcast.
+      properties:
+        id: { type: string }
+        userId: { type: string }
+        sessionId: { type: string, nullable: true }
+        kind: { type: string, enum: [send, broadcast] }
+        quantity: { type: integer, description: Recipients attempted }
+        cost: { type: integer, description: Credits charged }
+        createdAt: { type: string, format: date-time }
     ErrorResponse:
       type: object
       properties:

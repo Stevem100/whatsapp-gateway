@@ -19,7 +19,11 @@ datasource db {
 /// One WhatsApp account connection. Baileys credentials blob is stored in `creds`.
 model Session {
   id              String    @id @default(cuid())
-  name            String    @unique
+  // Scoped per owner: userId null = unassigned (legacy / operator) sessions.
+  // Multiple rows with a null userId and the same name are possible in SQLite
+  // (NULLs are distinct in composite unique indexes), which keeps legacy rows safe.
+  name            String
+  userId          String?
   status          String    @default("disconnected") // disconnected | connecting | qr | connected | reconnecting | logged_out
   qr              String? // latest QR string issued by WhatsApp
   qrGeneratedAt   DateTime?
@@ -31,9 +35,75 @@ model Session {
   creds           String? // serialized Baileys credentials (BufferJSON)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
+  owner           User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   keys            WaKey[]
   messages        Message[]
   rules           BotRule[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+/// Gateway user. Auth is via per-user API keys (ApiKey), not passwords —
+/// the operator/master key remains the superuser and admin keys bypass billing.
+model User {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  role         String    @default("user") // user | admin
+  credits      Int       @default(0) // billing balance (whole credits)
+  active       Boolean   @default(true)
+  dailyLimit   Int       @default(0) // max billed sends per day, 0 = unlimited
+  note         String? // free-form operator note (client name, contact...)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  apiKeys      ApiKey[]
+  sessions     Session[]
+  creditTxs    CreditTx[]
+  usageEvents  UsageEvent[]
+
+  @@index([active])
+}
+
+/// Per-user API key. Keys start with "wgk_" and are shown once at creation.
+model ApiKey {
+  id         String    @id @default(cuid())
+  userId     String
+  name       String    @default("default") // label, e.g. "production", "staging"
+  key        String    @unique
+  active     Boolean   @default(true)
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Billing ledger: every balance change (top-up, charge, refund, adjustment).
+model CreditTx {
+  id           String   @id @default(cuid())
+  userId       String
+  delta        Int // positive = top-up / refund, negative = charge / adjustment
+  reason       String // topup | send | broadcast | refund_broadcast | admin_adjust
+  detail       String? // e.g. session name + recipient, broadcast id
+  balanceAfter Int
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+/// Usage metering per billed action (one row per send / broadcast).
+model UsageEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  sessionId String?
+  kind      String   @default("send") // send | broadcast
+  quantity  Int      @default(1) // recipients actually attempted
+  cost      Int      @default(0) // credits charged for this event
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 /// Baileys signal-protocol keys (pre-keys, sessions, sender-keys), one row per key.
@@ -185,6 +255,7 @@ model Order {
 model Broadcast {
   id          String   @id @default(cuid())
   sessionId   String
+  userId      String? // owner copied from the session at creation, for scoping
   message     String
   targets     String // JSON array of target jids
   status      String   @default("queued") // queued | running | done | failed | cancelled

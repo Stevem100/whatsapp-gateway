@@ -7,6 +7,7 @@ const sessionManager = require('../wa/sessionManager')
 const { runCommerceBot } = require('../bot/commerce')
 const { runAutoReply } = require('../bot/autoReply')
 const { HttpError, ah } = require('../utils/helpers')
+const { findSessionOr404 } = require('../access')
 
 const router = express.Router()
 
@@ -21,10 +22,7 @@ router.post('/test', ah(async (req, res) => {
   if (!chatJid) throw new HttpError(400, 'Field "chatJid" is required (customer phone digits or full JID)')
   if (!text) throw new HttpError(400, 'Field "text" is required')
 
-  const session = await prisma.session.findFirst({
-    where: { OR: [{ id: sessionId }, { name: sessionId }] },
-  })
-  if (!session) throw new HttpError(404, 'Session not found')
+  const session = await findSessionOr404(req.principal, sessionId)
 
   const normalizedJid = chatJid.includes('@') ? chatJid : `${chatJid.replace(/\D/g, '')}@s.whatsapp.net`
   const ctx = { remoteJid: normalizedJid, body: text, pushName: body.pushName || 'Test Customer' }

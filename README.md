@@ -6,6 +6,8 @@ it logs into real WhatsApp accounts using the WhatsApp Web multi-device protocol
 plus a web dashboard.
 
 Built with **Express + Baileys + Prisma (SQLite)**, protected by an API key.
+**Multi-tenant**: each customer account gets its own `wgk_...` API key, sees only
+its own sessions, and is billed in credits per outbound message.
 
 ## Features
 
@@ -20,6 +22,8 @@ Built with **Express + Baileys + Prisma (SQLite)**, protected by an API key.
 - **Broadcasts** - one message to many chats/groups, delivered sequentially with randomised anti-ban delays, live progress
 - **Event webhooks** - forward messages, bot replies, order and connection events to any URL
 - **Dashboard** - sessions, QR login, inbox, send box, rule editor, store manager, orders, broadcast composer, group manager, webhook tester
+- **Multi-user accounts** - operator (master key) creates user accounts; each user gets `wgk_...` API keys, sees only its own resources; keys are manageable, maskable and revocable
+- **Billing** - credit balances, per-message metering, daily limits, top-ups and a full ledger (`CreditTx`/`UsageEvent`); out-of-credit sends are rejected with 402, failed sends and broadcast targets are auto-refunded
 - **Persistence** - Baileys credentials and signal keys are stored in SQLite, so sessions survive restarts
 - **Auto-reconnect** - configurable retries with backoff; `logged out` clears credentials
 
@@ -36,8 +40,11 @@ npm start               # or: npm run dev (auto-restart on file changes)
 
 The API listens on `http://localhost:3030` (configurable via `PORT`).
 
-Open the main project's web dashboard at `/` (Next.js app) or drive the API
-directly with curl - every request needs the header `x-api-key: <your key>`.
+On first boot an operator account (`admin`) is seeded automatically when the
+users table is empty — its `wgk_...` admin key is printed to the console once.
+Open the dashboard at `/` (sessions, send box, users & billing admin) or drive
+the API directly with curl — every request needs `x-api-key`,
+`Authorization: Bearer <key>` or `?api_key=`.
 
 > Note: if your shell has a global `DATABASE_URL` exported, Prisma CLI picks it
 > up - that is why `npm run db:push` pins the path explicitly, and the runtime
@@ -55,6 +62,39 @@ directly with curl - every request needs the header `x-api-key: <your key>`.
 | `RECONNECT_MAX_ATTEMPTS` | `8` | Give up after N failed retries |
 | `RECONNECT_DELAY_MS` | `5000` | Delay between retries |
 | `MAX_MEDIA_BYTES` | `26214400` (25 MB) | Cap for outbound media downloads |
+| `ADMIN_USERNAME` | `admin` | Username of the auto-seeded operator account |
+| `COST_PER_MESSAGE` | `1` | Credits charged per outbound recipient |
+| `BILL_ADMINS` | `false` | Also bill admin accounts |
+| `MAX_KEYS_PER_USER` | `10` | Active API keys per user account |
+
+## Multi-user & billing in 60 seconds
+
+```bash
+# 1. create a customer account with 100 credits (master key)
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"username":"acme","credits":100}' http://localhost:3030/api/users
+#    -> { "user": {...}, "apiKey": { "key": "wgk_..." } }   (key shown once!)
+
+# 2. the customer uses their key — sees only their own sessions
+KEY=wgk_xxx   # the wgk_... key from step 1
+curl -H "x-api-key: $KEY" http://localhost:3030/api/me
+curl -H "x-api-key: $KEY" -H "content-type: application/json" \
+  -d '{"name":"main"}' http://localhost:3030/api/sessions
+
+# 3. every delivered send costs COST_PER_MESSAGE credits; failures are free
+curl -X POST -H "x-api-key: $KEY" -H "content-type: application/json" \
+  -d '{"to":"2547XXXXXXXX","text":"hello"}' \
+  http://localhost:3030/api/sessions/main/messages
+
+# 4. operator tops up, checks the fleet, reviews the ledger
+curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+  -d '{"amount":500}' http://localhost:3030/api/users/<userId>/topup
+curl -H "x-api-key: $API_KEY" http://localhost:3030/api/billing/summary
+```
+
+Full reference: [`docs/API.md` §15](docs/API.md) · machine-readable:
+[`docs/openapi.yaml`](docs/openapi.yaml). Payments (M-Pesa/Stripe) can be wired
+by calling `POST /api/users/:id/topup` when money arrives.
 
 ## Deploy to cPanel (shared hosting)
 
@@ -72,6 +112,26 @@ Node.js (Passenger) app -> restart -> health check.
 ```bash
 CPANEL_HOST=cpanel.yourdomain.com CPANEL_USER=USER CPANEL_TOKEN=TOKEN bash deploy-cpanel.sh
 ```
+
+### Upgrading an existing deployment to v1.1 (multi-user)
+
+The v1.1 schema adds `User`, `ApiKey`, `CreditTx`, `UsageEvent` tables and a
+`userId` column on sessions/broadcasts. To upgrade **in place without losing
+sessions and history**:
+
+1. Upload the new bundle and extract it over the app folder, but **do not
+   overwrite `db/gateway.db`** (the bundle ships an empty fresh database).
+2. Run the migration once (it backs up the DB file first and is a no-op if
+   already current):
+   ```bash
+   cd <gateway folder> && node scripts/migrate-v11.js
+   ```
+3. Restart the Node.js (Passenger) app. On boot, the operator admin account is
+   seeded automatically when no users exist — its `wgk_...` admin key is
+   printed to the Passenger log once.
+
+All pre-existing sessions become unassigned (operator) sessions; assign them
+to accounts from the dashboard or with `PATCH /api/sessions/:id {userId}`.
 
 On cPanel, sessions resolve by **id or name** in the URL
 (`/api/sessions/main/connect`, `/api/sessions/main/qr`), which keeps raw
@@ -262,7 +322,11 @@ generated/prisma         generated Prisma client
   for bots, keep volumes reasonable, and avoid spam-like behaviour.
 - Change `API_KEY` before exposing the gateway, put it behind HTTPS, and clear
   `API_KEY_HINT`.
-- Anyone with the API key can read the linked account's messages.
+- Anyone with the master API key can read every linked account's messages and
+  manage all users and billing. User keys (`wgk_...`) are limited to their own
+  account's resources.
+- User key plaintexts are shown **once** at creation (DB stores the full key —
+  treat the database as sensitive; rotate keys instead of dumping them).
 
 ## Troubleshooting
 
